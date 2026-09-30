@@ -42,7 +42,9 @@ en.generate_inventory(roles, networks, inventory, check_networks=True)
 # testing the generated inventory
 assert inventory_path.exists() and inventory_path.is_file()
 assert "[all]\ntest_machine ansible_connection='local'" in inventory_path.read_text()
-assert "[control]\n test_machine ansible_connection='local'"
+assert (
+    "[control]\ntest_machine ansible_connection='local'" in inventory_path.read_text()
+)
 
 # from roles
 with en.actions(roles=roles) as a:

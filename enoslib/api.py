@@ -49,6 +49,7 @@ from ansible import context
 
 # These two imports are 2.9
 from ansible.executor.playbook_executor import PlaybookExecutor
+from ansible.executor.task_queue_manager import TaskQueueManager
 from ansible.module_utils.common.collections import ImmutableDict
 
 # Note(msimonin): PRE 2.4 is
@@ -84,9 +85,11 @@ from enoslib.utils import _hostslike_to_roles
 
 logger = logging.getLogger(__name__)
 
+_ANSIBLE_CORE_VERSION = version.parse(ANSIBLE_VERSION)
+_ANSIBLE_CORE_GE_219: bool = _ANSIBLE_CORE_VERSION >= version.parse("2.19")
 
 # https://gitlab.inria.fr/discovery/enoslib/-/issues/177
-if version.parse(ANSIBLE_VERSION) >= version.parse("2.15"):
+if _ANSIBLE_CORE_VERSION >= version.parse("2.15"):
     from ansible.plugins.loader import init_plugin_loader
 
     init_plugin_loader()
@@ -237,6 +240,7 @@ class NoopCallback(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_NAME = "noop"
     CALLBACK_TYPE = "stdout"
+    _load_name = CALLBACK_NAME
 
 
 class SpinnerCallback(CallbackBase):
@@ -250,6 +254,7 @@ class SpinnerCallback(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_NAME = "spinner"
     CALLBACK_TYPE = "stdout"
+    _load_name = CALLBACK_NAME
 
     def __init__(self):
         super().__init__()
@@ -331,6 +336,10 @@ class SpinnerCallback(CallbackBase):
 class _MyCallback(CallbackBase):
     CALLBACK_VERSION = 2.0
     CALLBACK_NAME = "mycallback"
+    _load_name = CALLBACK_NAME
+    # NOTE(mplaud): need to have _load_name so that if an error occur
+    # on Ansible side (like the AnsibleCallbackError in send_callback
+    # method of TQM), it shows the custom callback plugin name from EnOSlib
 
     def __init__(self, storage):
         super().__init__()
@@ -338,12 +347,6 @@ class _MyCallback(CallbackBase):
         self.display_ok_hosts = True
         self.display_skipped_hosts = True
         self.display_failed_stderr = True
-        # NOTE(msimonin): this line trigger an access to cb._load_name which
-        # isn't set in our case (this seems to be set by the plugin loader in
-        # the usual case where plugins are loaded from directories)
-        # Commenting this out seems ok anyway  to support ansible-core 2.17 / ansible 10
-        # since 2.9
-        # self.set_option("show_per_host_start", True)
 
     def _store(self, result, status):
         record = _AnsibleExecutionRecord(
@@ -1142,6 +1145,64 @@ def _dump_obj(obj):
             )
 
 
+def _get_custom_stdout_callback() -> Optional[CallbackBase]:
+    """Instantiate EnOSlib's custom stdout callback if configured."""
+    stdout_mode = get_config()["ansible_stdout"]
+    if stdout_mode == "noop":
+        return NoopCallback()
+    if stdout_mode == "spinner":
+        return SpinnerCallback()
+    return None
+
+
+def _setup_tqm_callbacks(tqm: TaskQueueManager, callback: CallbackBase) -> None:
+    """
+    Attach EnOSlib's result and stdout callback plugins to Ansible's TaskQueueManager.
+
+    Args:
+        tqm (TaskQueueManager): Ansible's TaskQueueManager instance
+            from PlaybookExecutor
+        callback (CallbackBase): custom callback plugin used to collect
+            task execution records
+    """
+    stdout_callback = _get_custom_stdout_callback()
+
+    if not _ANSIBLE_CORE_GE_219:
+        # Ansible <= 11 / ansible-core <= 2.18
+
+        # Keep the legacy callback plugins management
+        tqm._callback_plugins.append(callback)
+        if stdout_callback is not None:
+            tqm._stdout_callback = stdout_callback
+        return
+
+    # Ansible >= 12 / ansible-core >= 2.19
+
+    # TQM loads the configured Ansible callback plugins and stores them
+    # in tqm._callback_plugins attribute, which is a list
+    # with the stdout callback at index 0
+    tqm.load_callbacks()
+
+    # Check if a custom stdout_callback was instantiated previously
+    # (spinner or noop)
+    if stdout_callback is not None:
+        # Initialize custom stdout_callback methods
+        # (v2_runner_on_ok, v2_runner_on_failed, etc.)
+        stdout_callback._init_callback_methods()
+        if tqm._callback_plugins:
+            # Replace the configured Ansible stdout callback plugin
+            # with the custom one
+            tqm._callback_plugins[0] = stdout_callback
+        else:
+            # Set the custom stdout callback plugin
+            tqm._callback_plugins.append(stdout_callback)
+
+    # Initialize the other custom EnOSlib callback plugin methods
+    # and add the callback plugin to TQM list
+    callback._init_callback_methods()
+    tqm._callback_plugins.append(callback)
+
+
 def run_ansible(
     playbooks: List[str],
     inventory_path: Optional[Union[str, List]] = None,
@@ -1195,15 +1256,8 @@ def run_ansible(
             passwords=passwords,
         )
         # hack ahead
-        pbex._tqm._callback_plugins.append(callback)
+        _setup_tqm_callbacks(pbex._tqm, callback)
 
-        if get_config()["ansible_stdout"] == "noop":
-            pbex._tqm._stdout_callback = NoopCallback()
-        elif get_config()["ansible_stdout"] == "spinner":
-            pbex._tqm._stdout_callback = SpinnerCallback()
-        else:
-            # let the ansible.cfg governs this
-            pass
         _ = pbex.run()
 
         results += _results

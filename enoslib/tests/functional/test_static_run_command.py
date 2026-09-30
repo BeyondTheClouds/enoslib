@@ -4,6 +4,7 @@ from tempfile import TemporaryDirectory
 import enoslib as en
 from enoslib.api import AsyncCommandResult, CommandResult
 from enoslib.config import config_context
+from enoslib.errors import EnosFailedHostsError
 
 logging = en.init_logging()
 
@@ -43,7 +44,9 @@ en.generate_inventory(roles, networks, inventory, check_networks=True)
 # testing the generated inventory
 assert inventory_path.exists() and inventory_path.is_file()
 assert "[all]\ntest_machine ansible_connection='local'" in inventory_path.read_text()
-assert "[control]\n test_machine ansible_connection='local'"
+assert (
+    "[control]\ntest_machine ansible_connection='local'" in inventory_path.read_text()
+)
 
 # With an inventory
 results = en.run_command(
@@ -59,8 +62,8 @@ assert result[0].stdout == "tototiti"
 assert result[0].stderr == ""
 
 # With roles
-result = en.run_command("echo tototiti", pattern_hosts="control", roles=roles)
-print(result)
+results = en.run_command("echo tototiti", pattern_hosts="control", roles=roles)
+print(results)
 # testing the results
 result = results.filter(host="test_machine", status="OK")
 assert len(result) == 1
@@ -98,6 +101,42 @@ assert len(result) == 1
 assert isinstance(result[0], AsyncCommandResult)
 assert result[0].ansible_job_id
 assert result[0].results_file
+
+
+# With different stdout callback plugins
+for stdout in ("spinner", "noop", "default"):
+    with config_context(ansible_stdout=stdout):
+        results = en.run_command("echo tototiti", pattern_hosts="control", roles=roles)
+        print(results)
+        # testing the results
+        result = results.filter(host="test_machine", status="OK")
+        assert len(result) == 1
+        assert isinstance(result[0], CommandResult)
+        assert result[0].rc == 0
+        assert result[0].stdout == "tototiti"
+        assert result[0].stderr == ""
+
+
+# With on_error_continue=True
+results = en.run_command(
+    "exit 1", pattern_hosts="control", roles=roles, on_error_continue=True
+)
+print(results)
+# testing the results
+result = results.filter(host="test_machine", status="FAILED")
+assert len(result) == 1
+assert isinstance(result[0], CommandResult)
+assert result[0].rc == 1
+
+# With on_error_continue=False
+try:
+    en.run_command(
+        "exit 1", pattern_hosts="control", roles=roles, on_error_continue=False
+    )
+    assert False, "EnosFailedHostsError should have been raised"
+except EnosFailedHostsError:
+    pass
+
 
 # interpolation
 results = en.run("echo {{ msg }}", roles["control"], extra_vars=dict(msg="tototiti"))
