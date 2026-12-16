@@ -205,26 +205,28 @@ typecheck-3.13:
     - tox -e typecheck
 
 sonar:
-  image: python:3.10-buster
+  image: python:3.13-bookworm
   stage: test
   allow_failure: true
-  only:
-    - tags
+  variables:
+    GIT_DEPTH: "0"
+  rules:
+    - if: $CI_COMMIT_TAG || $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+      when: on_success
+    - when: manual
   tags:
     - large
     - ci.inria.fr
   script:
     - pip install -e .
     - apt update
-    - apt install -y wget unzip openjdk-11-jre-headless --no-install-recommends
+    - apt install -y wget unzip --no-install-recommends
     - pip install pylint
-    - wget https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-4.4.0.2170-linux.zip
-    - unzip sonar-scanner-cli-4.4.0.2170-linux.zip
-    - mv sonar-scanner-4.4.0.2170-linux sonar
-    - wget --no-check-certificate https://sonarqube.inria.fr/static/digicertca.crt
-    - keytool -import -alias inria -storepass "changeit" -keystore $(pwd)/sonar/jre/lib/security/cacerts -file digicertca.crt
-    - pip install $TOX_PACKAGE && tox -e py310
-    - sonar/bin/sonar-scanner -X -Dsonar.login=$SONAR_LOGIN
+    - wget https://binaries.sonarsource.com/Distribution/sonar-scanner-cli/sonar-scanner-cli-6.2.1.4610-linux-x64.zip
+    - unzip sonar-scanner-cli-6.2.1.4610-linux-x64.zip
+    - mv sonar-scanner-6.2.1.4610-linux-x64 sonar
+    - pip install $TOX_PACKAGE && tox -e py313
+    - sonar/bin/sonar-scanner -X -Dsonar.token=$SONAR_LOGIN
 
 doc:
   image: python:3.11
