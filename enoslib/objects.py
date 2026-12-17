@@ -119,9 +119,9 @@ class Network(ABC):
         return self.network == other.network
 
     def __lt__(self, other) -> bool:
-        return self.network.version < other.network.version and self.network.__lt__(
-            other.network
-        )
+        if self.network.version != other.network.version:
+            return self.network.version < other.network.version
+        return self.network < other.network
 
     def __hash__(self) -> int:
         return hash(self.network)

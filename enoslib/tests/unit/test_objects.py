@@ -363,3 +363,21 @@ class RolesOf(EnosTest):
 
         self.assertCountEqual(["r1"], r.with_ip("1.2.3.4"))
         self.assertCountEqual(["r2"], r.with_ip("1.2.3.5"))
+
+
+class TestDefaultNetworkOrdering(EnosTest):
+    def test_sort_mixed_ipv4_ipv6(self):
+        v4 = DefaultNetwork(address="192.168.192.0/20")
+        v6 = DefaultNetwork(address="2001:660:4406:680::/64")
+
+        self.assertEqual([v4, v6], sorted([v4, v6]))
+        self.assertEqual([v4, v6], sorted([v6, v4]))
+
+    def test_sort_same_version(self):
+        v4_low = DefaultNetwork(address="10.0.0.0/24")
+        v4_high = DefaultNetwork(address="192.168.0.0/24")
+        self.assertEqual([v4_low, v4_high], sorted([v4_high, v4_low]))
+
+        v6_low = DefaultNetwork(address="2001:db8:1::/64")
+        v6_high = DefaultNetwork(address="2001:db8:2::/64")
+        self.assertEqual([v6_low, v6_high], sorted([v6_high, v6_low]))
