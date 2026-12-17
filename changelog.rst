@@ -10,6 +10,22 @@ Unreleased
 Stable branch
 ~~~~~~~~~~~~~
 
+.. _v10.10.0:
+
+10.10.0
+-------
+
+General:
+
+- Drop support for Python 3.9/3.10 and Debian 11
+- Add support and testing for Python 3.14, Debian 13, Ubuntu 26.04 and Ansible 11-14
+- **CI:** Update the ``sonar`` job for Python 3.13 and SonarQube 24.12
+
+Refactor:
+
+- **OpenStack:** Pass OpenStack credentials explicitly instead of using ``os.environ``, enabling multi-threaded usage across different regions.
+
+
 .. _v10.9.0:
 
 10.9.0
