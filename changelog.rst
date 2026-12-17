@@ -10,6 +10,17 @@ Unreleased
 Stable branch
 ~~~~~~~~~~~~~
 
+.. _v10.10.1:
+
+10.10.1
+-------
+
+Bugfixes:
+
+- **Monitoring:** Remove the deprecated ``ignore_image`` parameter from the InfluxDB ``destroy`` task.
+- **Networks:** Fix ``Network.__lt__`` when sorting mixed IPv4/IPv6 networks.
+
+
 .. _v10.10.0:
 
 10.10.0
