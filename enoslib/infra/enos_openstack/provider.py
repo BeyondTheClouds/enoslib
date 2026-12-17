@@ -46,7 +46,7 @@ from keystoneauth1.session import Session
 from neutronclient.neutron import client as neutron
 from novaclient import client as nova
 
-from enoslib.infra.enos_openstack.utils import source_credentials_from_rc_file
+from enoslib.infra.enos_openstack.utils import parse_rc_file
 from enoslib.infra.provider import Provider
 from enoslib.infra.utils import mk_pools, pick_things
 from enoslib.objects import Host, Networks, Roles
@@ -66,64 +66,62 @@ logger = logging.getLogger(__name__)
 CURRENT_DIR = os.path.dirname(os.path.realpath(__file__))
 
 
-def get_session() -> Session:
+def get_session(credentials: Mapping[str, str]) -> Session:
     """Build the session object."""
     auth: Optional[BaseAuthPlugin] = None
     # NOTE(msimonin): We provide only a basic support which focus
     # Chameleon cloud and its rc files
-    if os.environ.get("OS_IDENTITY_API_VERSION") == "3":
+    if credentials.get("OS_IDENTITY_API_VERSION") == "3":
         logging.info("Creating a v3 Keystone Session")
-        if os.environ["OS_AUTH_TYPE"] in ["v3oidcpassword"]:
+        if credentials.get("OS_AUTH_TYPE") == "v3oidcpassword":
             auth = v3.OidcPassword(
-                auth_url=os.environ["OS_AUTH_URL"],
-                identity_provider=os.environ["OS_IDENTITY_PROVIDER"],
-                protocol=os.environ["OS_PROTOCOL"],
-                client_id=os.environ["OS_CLIENT_ID"],
-                client_secret=os.environ["OS_CLIENT_SECRET"],
-                discovery_endpoint=os.environ["OS_DISCOVERY_ENDPOINT"],
-                access_token_type=os.environ["OS_ACCESS_TOKEN_TYPE"],
-                username=os.environ["OS_USERNAME"],
-                password=os.environ["OS_PASSWORD"],
-                project_id=os.environ["OS_PROJECT_ID"],
+                auth_url=credentials["OS_AUTH_URL"],
+                identity_provider=credentials["OS_IDENTITY_PROVIDER"],
+                protocol=credentials["OS_PROTOCOL"],
+                client_id=credentials["OS_CLIENT_ID"],
+                client_secret=credentials["OS_CLIENT_SECRET"],
+                discovery_endpoint=credentials["OS_DISCOVERY_ENDPOINT"],
+                access_token_type=credentials["OS_ACCESS_TOKEN_TYPE"],
+                username=credentials["OS_USERNAME"],
+                password=credentials["OS_PASSWORD"],
+                project_id=credentials["OS_PROJECT_ID"],
             )
-        elif os.environ["OS_AUTH_TYPE"] in ["v3applicationcredential"]:
+        elif credentials.get("OS_AUTH_TYPE") == "v3applicationcredential":
             auth = v3.ApplicationCredential(
-                auth_url=os.environ["OS_AUTH_URL"],
-                application_credential_secret=os.environ[
+                auth_url=credentials["OS_AUTH_URL"],
+                application_credential_secret=credentials[
                     "OS_APPLICATION_CREDENTIAL_SECRET"
                 ],
-                application_credential_id=os.environ["OS_APPLICATION_CREDENTIAL_ID"],
+                application_credential_id=credentials["OS_APPLICATION_CREDENTIAL_ID"],
             )
         else:
             auth = v3.Password(
-                auth_url=os.environ["OS_AUTH_URL"],
-                username=os.environ["OS_USERNAME"],
-                password=os.environ["OS_PASSWORD"],
-                project_id=os.environ["OS_PROJECT_ID"],
-                user_domain_name=os.environ["OS_USER_DOMAIN_NAME"],
+                auth_url=credentials["OS_AUTH_URL"],
+                username=credentials["OS_USERNAME"],
+                password=credentials["OS_PASSWORD"],
+                project_id=credentials["OS_PROJECT_ID"],
+                user_domain_name=credentials["OS_USER_DOMAIN_NAME"],
             )
     else:
         logging.info("Creating a v2 Keystone Session")
         auth = v2.Password(
-            auth_url=os.environ["OS_AUTH_URL"],
-            username=os.environ["OS_USERNAME"],
-            password=os.environ["OS_PASSWORD"],
-            tenant_id=os.environ["OS_TENANT_ID"],
+            auth_url=credentials["OS_AUTH_URL"],
+            username=credentials["OS_USERNAME"],
+            password=credentials["OS_PASSWORD"],
+            tenant_id=credentials["OS_TENANT_ID"],
         )
 
     return Session(auth=auth)
 
 
 @lru_cache(maxsize=32)
-def check_glance(session: Session, image_name):
+def check_glance(session: Session, image_name, region_name: str):
     """Check that the base image is available.
 
     Fails if the base image isn't added.
     This means the image should be added manually.
     """
-    gclient = glance.Client(
-        GLANCE_VERSION, session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    gclient = glance.Client(GLANCE_VERSION, session=session, region_name=region_name)
     images = gclient.images.list()
     name_ids = [{"name": i["name"], "id": i["id"]} for i in images]
     if image_name not in list(map(itemgetter("name"), name_ids)):
@@ -136,14 +134,12 @@ def check_glance(session: Session, image_name):
     return image_id
 
 
-def check_flavors(session: Session) -> Tuple[Dict, Dict]:
+def check_flavors(session: Session, region_name: str) -> Tuple[Dict, Dict]:
     """Build the flavors mapping
 
     returns the mappings id <-> flavor
     """
-    nclient = nova.Client(
-        NOVA_VERSION, session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    nclient = nova.Client(NOVA_VERSION, session=session, region_name=region_name)
     flavors = nclient.flavors.list()
     to_id = dict(list(map(lambda n: [n.name, n.id], flavors)))
     to_flavor = dict(list(map(lambda n: [n.id, n.name], flavors)))
@@ -155,6 +151,7 @@ def check_network(
     configure_network,
     network: Mapping,
     subnet: Mapping,
+    region_name: str,
     dns_nameservers=None,
     allocation_pool=None,
 ) -> Tuple[Any, Mapping, Mapping]:
@@ -164,9 +161,7 @@ def check_network(
         * private network /subnet
         * router between this network and the external network
     """
-    nclient = neutron.Client(
-        "2", session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    nclient = neutron.Client("2", session=session, region_name=region_name)
 
     # Check the security groups
     secgroups = nclient.list_security_groups()["security_groups"]
@@ -260,7 +255,7 @@ def check_network(
 
 def set_free_floating_ip(env: Mapping, server_id):
     nclient = neutron.Client(
-        "2", session=env["session"], region_name=os.environ["OS_REGION_NAME"]
+        "2", session=env["session"], region_name=env["region_name"]
     )
     fips = nclient.list_floatingips()["floatingips"]
     fips = [fip for fip in fips if fip["fixed_ip_address"] is None]
@@ -281,14 +276,14 @@ def set_free_floating_ip(env: Mapping, server_id):
     return fip["floating_ip_address"]
 
 
-def wait_for_servers(session, servers: Collection) -> Tuple[List, List]:
+def wait_for_servers(
+    session, servers: Collection, region_name: str
+) -> Tuple[List, List]:
     """Wait for the servers to be ready.
 
     Note(msimonin): we don't guarantee the SSH connection to be ready.
     """
-    nclient = nova.Client(
-        NOVA_VERSION, session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    nclient = nova.Client(NOVA_VERSION, session=session, region_name=region_name)
     while True:
         deployed = []
         undeployed = []
@@ -315,6 +310,7 @@ def _get_total_wanted_machines(machines: Iterable[MachineConfiguration]) -> int:
 def check_servers(
     session: Session,
     machines: Iterable[MachineConfiguration],
+    region_name: str,
     extra_prefix="",
     force_deploy: bool = False,
     key_name=None,
@@ -331,9 +327,7 @@ def check_servers(
     """
 
     scheduler_hints = scheduler_hints or []
-    nclient = nova.Client(
-        NOVA_VERSION, session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    nclient = nova.Client(NOVA_VERSION, session=session, region_name=region_name)
     servers = nclient.servers.list(
         search_opts={"name": "-".join([DEFAULT_PREFIX, extra_prefix])}
     )
@@ -372,7 +366,7 @@ def check_servers(
 
             server = nclient.servers.create(
                 name="-".join([DEFAULT_PREFIX, extra_prefix, str(total)]),
-                image=check_glance(session, machine.image),
+                image=check_glance(session, machine.image, region_name),
                 flavor=nclient.flavors.find(name=flavor),
                 nics=[{"net-id": network["id"]}] if network is not None else None,
                 key_name=key_name,
@@ -390,7 +384,7 @@ def check_gateway(env: Mapping, with_gateway: bool, servers: Iterable) -> Tuple:
         nclient = nova.Client(
             NOVA_VERSION,
             session=env["session"],
-            region_name=os.environ["OS_REGION_NAME"],
+            region_name=env["region_name"],
         )
         gateway = nclient.servers.get(gateway.id)
         gw_floating_ips = [
@@ -418,14 +412,12 @@ def is_in_current_deployment(server, extra_prefix="") -> bool:
     )
 
 
-def allow_address_pairs(session: Session, network: Mapping, subnet):
+def allow_address_pairs(session: Session, network: Mapping, subnet, region_name: str):
     """Allow several interfaces to be added and accessed from the other machines.
 
     This is particularly useful when working with virtual ips.
     """
-    nclient = neutron.Client(
-        "2", session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+    nclient = neutron.Client("2", session=session, region_name=region_name)
     ports = nclient.list_ports()
     ports_to_update = filter(lambda p: p["network_id"] == network["id"], ports["ports"])
     logger.info(
@@ -446,24 +438,29 @@ def allow_address_pairs(session: Session, network: Mapping, subnet):
             logger.warning("Can't update port %s", port)
 
 
-def check_environment(provider_conf: Configuration) -> Dict:
+def check_environment(
+    provider_conf: Configuration, credentials: Mapping[str, str]
+) -> Dict:
     """Check all resources needed by Enos."""
-    session = get_session()
-    image_id = check_glance(session, provider_conf.image)
+    region_name = credentials["OS_REGION_NAME"]
+    session = get_session(credentials)
+    image_id = check_glance(session, provider_conf.image, region_name)
     for machine in provider_conf.machines:
-        check_glance(session, machine.image)
-    flavor_to_id, id_to_flavor = check_flavors(session)
+        check_glance(session, machine.image, region_name)
+    flavor_to_id, id_to_flavor = check_flavors(session, region_name)
     ext_net, network, subnet = check_network(
         session,
         provider_conf.configure_network,
         provider_conf.network,
         subnet=provider_conf.subnet,
+        region_name=region_name,
         dns_nameservers=provider_conf.dns_nameservers,
         allocation_pool=provider_conf.allocation_pool,
     )
 
     return {
         "session": session,
+        "region_name": region_name,
         "image_id": image_id,
         "flavor_to_id": flavor_to_id,
         "id_to_flavor": id_to_flavor,
@@ -551,34 +548,38 @@ class Openstack(Provider):
     def init(
         self, force_deploy: bool = False, start_time: Optional[int] = None, **kwargs
     ) -> Tuple[Roles, Networks]:
-        with source_credentials_from_rc_file(self.provider_conf.rc_file) as _site:
-            logger.info(" Using %s.", _site)
-            logger.info("Checking the existing environment")
+        credentials = parse_rc_file(self.provider_conf.rc_file)
+        logger.info(" Using %s.", credentials["OS_REGION_NAME"])
+        logger.info("Checking the existing environment")
 
-            env = check_environment(self.provider_conf)
-            servers = check_servers(
-                env["session"],
-                self.provider_conf.machines,
-                extra_prefix=self.provider_conf.prefix,
-                force_deploy=force_deploy,
-                key_name=self.provider_conf.key_name,
-                image_id=env["image_id"],
-                flavors=(env["flavor_to_id"], env["id_to_flavor"]),
-                network=env["network"],
-                ext_net=env["ext_net"],
-            )
+        env = check_environment(self.provider_conf, credentials)
+        servers = check_servers(
+            env["session"],
+            self.provider_conf.machines,
+            env["region_name"],
+            extra_prefix=self.provider_conf.prefix,
+            force_deploy=force_deploy,
+            key_name=self.provider_conf.key_name,
+            image_id=env["image_id"],
+            flavors=(env["flavor_to_id"], env["id_to_flavor"]),
+            network=env["network"],
+            ext_net=env["ext_net"],
+        )
 
-            logger.info("Waiting for the all the servers to be active")
-            deployed, _ = wait_for_servers(env["session"], servers)
-            # NOTE(msimonin): handle the case of undeployed nodes
+        logger.info("Waiting for the all the servers to be active")
+        deployed, _ = wait_for_servers(env["session"], servers, env["region_name"])
+        # NOTE(msimonin): handle the case of undeployed nodes
 
-            deployed = sorted(deployed, key=lambda s: s.name)
+        deployed = sorted(deployed, key=lambda s: s.name)
 
-            gateway_ip, _ = check_gateway(env, self.provider_conf.gateway, deployed)
+        gateway_ip, _ = check_gateway(env, self.provider_conf.gateway, deployed)
 
-            allow_address_pairs(
-                env["session"], env["network"], self.provider_conf.subnet["cidr"]
-            )
+        allow_address_pairs(
+            env["session"],
+            env["network"],
+            self.provider_conf.subnet["cidr"],
+            env["region_name"],
+        )
 
         # NOTE(msimonin): polling is missing
         # we aren't sure that machines are ssh-reachable
@@ -592,17 +593,17 @@ class Openstack(Provider):
         )
 
     def destroy(self, wait: bool = False, **kwargs):
-        with source_credentials_from_rc_file(self.provider_conf.rc_file) as _site:
-            logger.info(" Using %s.", _site)
-            session = get_session()
-            nclient = nova.Client(
-                NOVA_VERSION, session=session, region_name=os.environ["OS_REGION_NAME"]
-            )
-            servers = nclient.servers.list()
-            for server in servers:
-                if is_in_current_deployment(server):
-                    logger.info("Deleting %s", server)
-                    server.delete()
+        credentials = parse_rc_file(self.provider_conf.rc_file)
+        logger.info(" Using %s.", credentials["OS_REGION_NAME"])
+        session = get_session(credentials)
+        nclient = nova.Client(
+            NOVA_VERSION, session=session, region_name=credentials["OS_REGION_NAME"]
+        )
+        servers = nclient.servers.list()
+        for server in servers:
+            if is_in_current_deployment(server):
+                logger.info("Deleting %s", server)
+                server.delete()
 
     def offset_walltime(self, difference: int):
         raise NotImplementedError(

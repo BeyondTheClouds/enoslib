@@ -1,6 +1,5 @@
 import datetime
 import logging
-import os
 import time
 from itertools import groupby
 from typing import Dict, List, Mapping, Optional
@@ -15,7 +14,7 @@ from enoslib.infra.enos_chameleonbaremetal.configuration import (
     Configuration,
     MachineConfiguration,
 )
-from enoslib.infra.enos_openstack.utils import source_credentials_from_rc_file
+from enoslib.infra.enos_openstack.utils import parse_rc_file
 
 logger = logging.getLogger(__name__)
 
@@ -43,7 +42,7 @@ def lease_to_s(lease: Mapping) -> str:
 
 
 def create_blazar_client(
-    config: Optional[Configuration], session: Session
+    config: Optional[Configuration], session: Session, region_name: str
 ) -> blazar_client.Client:
     """Check the reservation, creates a new one if necessary.
     config parameter is unused. We kept for compatibility.
@@ -51,7 +50,7 @@ def create_blazar_client(
     return blazar_client.Client(
         session=session,
         service_type="reservation",
-        region_name=os.environ["OS_REGION_NAME"],
+        region_name=region_name,
     )
 
 
@@ -127,8 +126,10 @@ def wait_reservation(bclient: blazar_client.Client, lease: Mapping) -> Dict:
     return lease_retrieved
 
 
-def check_reservation(config: Configuration, session: Session) -> Dict:
-    bclient = create_blazar_client(config, session)
+def check_reservation(
+    config: Configuration, session: Session, region_name: str
+) -> Dict:
+    bclient = create_blazar_client(config, session, region_name)
     lease = get_reservation(bclient, config)
     if lease is None:
         lease = create_reservation(bclient, config)
@@ -138,10 +139,10 @@ def check_reservation(config: Configuration, session: Session) -> Dict:
     return lease
 
 
-def check_extra_ports(session: Session, network: Mapping, total: int) -> List:
-    nclient = neutron.Client(
-        "2", session=session, region_name=os.environ["OS_REGION_NAME"]
-    )
+def check_extra_ports(
+    session: Session, network: Mapping, total: int, region_name: str
+) -> List:
+    nclient = neutron.Client("2", session=session, region_name=region_name)
     ports = nclient.list_ports()["ports"]
     logger.debug("Found %s ports", ports)
     port_name = PORT_NAME
@@ -165,50 +166,53 @@ class Chameleonbaremetal(cc.Chameleonkvm):
     def init(
         self, force_deploy: bool = False, start_time: Optional[int] = None, **kwargs
     ):
-        with source_credentials_from_rc_file(self.provider_conf.rc_file) as _site:
-            logger.info(" Using %s.", _site)
-            conf = self.provider_conf
-            env = openstack.check_environment(conf)
-            lease = check_reservation(conf, env["session"])
-            extra_ips = check_extra_ports(
-                env["session"], env["network"], conf.extra_ips
+        conf = self.provider_conf
+        credentials = parse_rc_file(conf.rc_file)
+        logger.info(" Using %s.", credentials["OS_REGION_NAME"])
+        env = openstack.check_environment(conf, credentials)
+        lease = check_reservation(conf, env["session"], env["region_name"])
+        extra_ips = check_extra_ports(
+            env["session"], env["network"], conf.extra_ips, env["region_name"]
+        )
+        reservations = lease["reservations"]
+        machines = self.provider_conf.machines
+        machines = sorted(machines, key=by_flavor)
+        servers = []
+        for flavor, descs in groupby(machines, key=by_flavor):
+            _machines = list(descs)
+            # NOTE(msimonin): There should be only one reservation per flavor
+            hints = [
+                {"reservation": r["id"]}
+                for r in reservations
+                if flavor in r["resource_properties"]
+            ]
+            # It's still a bit tricky here
+            _prefix = (
+                f"-{self.provider_conf.prefix}" if self.provider_conf.prefix else ""
             )
-            reservations = lease["reservations"]
-            machines = self.provider_conf.machines
-            machines = sorted(machines, key=by_flavor)
-            servers = []
-            for flavor, descs in groupby(machines, key=by_flavor):
-                _machines = list(descs)
-                # NOTE(msimonin): There should be only one reservation per flavor
-                hints = [
-                    {"reservation": r["id"]}
-                    for r in reservations
-                    if flavor in r["resource_properties"]
-                ]
-                # It's still a bit tricky here
-                _prefix = (
-                    f"-{self.provider_conf.prefix}" if self.provider_conf.prefix else ""
-                )
-                _flavor = flavor.replace("_", "-")
-                os_servers = openstack.check_servers(
-                    env["session"],
-                    _machines,
-                    # NOTE(msimonin): we should be able to deduce the flavour from
-                    # the name
-                    extra_prefix=f"{_prefix}-o-{_flavor}-o-",
-                    force_deploy=force_deploy,
-                    key_name=conf.key_name,
-                    image_id=env["image_id"],
-                    flavors="baremetal",
-                    network=env["network"],
-                    ext_net=env["ext_net"],
-                    scheduler_hints=hints,
-                )
-                servers.extend(os_servers)
+            _flavor = flavor.replace("_", "-")
+            os_servers = openstack.check_servers(
+                env["session"],
+                _machines,
+                env["region_name"],
+                # NOTE(msimonin): we should be able to deduce the flavour from
+                # the name
+                extra_prefix=f"{_prefix}-o-{_flavor}-o-",
+                force_deploy=force_deploy,
+                key_name=conf.key_name,
+                image_id=env["image_id"],
+                flavors="baremetal",
+                network=env["network"],
+                ext_net=env["ext_net"],
+                scheduler_hints=hints,
+            )
+            servers.extend(os_servers)
 
-            deployed, _ = openstack.wait_for_servers(env["session"], servers)
+        deployed, _ = openstack.wait_for_servers(
+            env["session"], servers, env["region_name"]
+        )
 
-            gateway_ip, _ = openstack.check_gateway(env, conf.gateway, deployed)
+        gateway_ip, _ = openstack.check_gateway(env, conf.gateway, deployed)
 
         # NOTE(msimonin) build the roles and networks This is a bit tricky here
         # since flavor (e.g compute_haswell) doesn't correspond to a flavor
@@ -225,17 +229,19 @@ class Chameleonbaremetal(cc.Chameleonkvm):
         )
 
     def destroy(self, wait: bool = False, **kwargs):
-        with source_credentials_from_rc_file(self.provider_conf.rc_file) as _site:
-            logger.info(" Using %s.", _site)
-            # destroy the associated lease should be enough
-            session = openstack.get_session()
-            bclient = create_blazar_client(self.provider_conf, session)
-            lease = get_reservation(bclient, self.provider_conf)
-            if lease is None:
-                logger.info("No lease to destroy")
-                return
-            bclient.lease.delete(lease["id"])
-            logger.info("Destroyed %s", lease_to_s(lease))
+        credentials = parse_rc_file(self.provider_conf.rc_file)
+        logger.info(" Using %s.", credentials["OS_REGION_NAME"])
+        # destroy the associated lease should be enough
+        session = openstack.get_session(credentials)
+        bclient = create_blazar_client(
+            self.provider_conf, session, credentials["OS_REGION_NAME"]
+        )
+        lease = get_reservation(bclient, self.provider_conf)
+        if lease is None:
+            logger.info("No lease to destroy")
+            return
+        bclient.lease.delete(lease["id"])
+        logger.info("Destroyed %s", lease_to_s(lease))
 
     def set_reservation(self, timestamp: int):
         raise NotImplementedError(
