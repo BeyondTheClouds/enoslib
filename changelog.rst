@@ -10,21 +10,14 @@ Unreleased
 Stable branch
 ~~~~~~~~~~~~~
 
-.. _v10.10.1:
+.. _v11.0.0:
 
-10.10.1
+11.0.0
 -------
 
-Bugfixes:
-
-- **Monitoring:** Remove the deprecated ``ignore_image`` parameter from the InfluxDB ``destroy`` task.
-- **Networks:** Fix ``Network.__lt__`` when sorting mixed IPv4/IPv6 networks.
-
-
-.. _v10.10.0:
-
-10.10.0
--------
+This is a major release of EnOSlib with few changes, but the potential to break experiment scripts:
+EnOSlib now uses more recent versions of Ansible, and dropped support for older environments
+(Debian 11, Python 3.9 and 3.10).
 
 General:
 
@@ -36,6 +29,14 @@ Refactor:
 
 - **OpenStack:** Pass OpenStack credentials explicitly instead of using ``os.environ``, enabling multi-threaded usage across different regions.
 
+Bugfixes:
+
+- **Monitoring:** Remove the deprecated ``ignore_image`` parameter from the InfluxDB ``destroy`` task.
+- **Networks:** Fix ``Network.__lt__`` when sorting mixed IPv4/IPv6 networks.
+
+
+Oldstable branch (supported)
+~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. _v10.9.0:
 
@@ -267,9 +268,6 @@ Breaking
   - To support older versions of Python, you can install a specific version of Ansible.
   - Example to force Ansible 8 (ansible-core 2.15): ``pip install 'enoslib>=10,<11' 'enoslib-ansible>=8,<9'``
 
-
-Oldstable branch (supported)
-~~~~~~~~~~~~~~~~~~~~~~~~~~~~
 
 .. _v9.3.1:
 
