@@ -581,9 +581,12 @@ class Fabric(Provider):
                 raise RuntimeError(f"Network {name} not found")
             ip = net.get_available_ips() or []
             total_ips = len(net.get_interfaces())
-            kwargs = {f"ipv{network.ip_version}": [str(_) for _ in ip[:total_ips]]}
-            logger.debug("Making IPs <%s> publicly routable", kwargs)
-            net.make_ip_publicly_routable(**kwargs)
+            ips = [str(_) for _ in ip[:total_ips]]
+            logger.debug("Making IPs %s publicly routable", ips)
+            if network.ip_version == 4:
+                net.make_ip_publicly_routable(ipv4=ips)
+            elif network.ip_version == 6:
+                net.make_ip_publicly_routable(ipv6=ips)
 
     def configure_network_interfaces(self) -> None:
         networks = self.networks
