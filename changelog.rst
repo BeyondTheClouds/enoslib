@@ -10,19 +10,20 @@ Unreleased
 Stable branch
 ~~~~~~~~~~~~~
 
-.. _v11.0.0:
+.. _v11.0.1:
 
-11.0.0
+11.0.1
 -------
 
-This is a major release of EnOSlib with few changes, but the potential to break experiment scripts:
-EnOSlib now uses more recent versions of Ansible, and dropped support for older environments
-(Debian 11, Python 3.9 and 3.10).
+This is a major release of EnOSlib with few changes, but the potential to break experiment scripts.
+EnOSlib now uses more recent versions of Ansible: we support Ansible 7 to 14, instead of Ansible 4 to 10 previously.
+We also dropped support for older environments (Debian 11, Python 3.9 and 3.10).
 
 General:
 
 - Drop support for Python 3.9/3.10 and Debian 11
 - Add support and testing for Python 3.14, Debian 13, Ubuntu 26.04 and Ansible 11-14
+- Stop testing with Ansible 4, 5 and 6
 - **CI:** Update the ``sonar`` job for Python 3.13 and SonarQube 24.12
 
 Refactor:
